@@ -52,6 +52,14 @@ function ruleRepeatThreshold(rule) {
   return rule?.repeatAlertAfterSeconds === undefined ? null : rule.repeatAlertAfterSeconds;
 }
 
+function manualPriorityRule(rules) {
+  const repeatRule = rules.find((rule) => rule?.repeatAlertAfterSeconds !== undefined);
+  return {
+    id: 'manual-monitor-priority',
+    repeatAlertAfterSeconds: repeatRule?.repeatAlertAfterSeconds,
+  };
+}
+
 function alertPayload({ offer, rule, windowRecord, transition, now }) {
   const productLabel = [offer.model, offer.memoryText || offer.memory, offer.storageText || offer.storage]
     .filter(Boolean)
@@ -905,7 +913,7 @@ async function processOffer({
   const previous = repo.getOfferState(offer.canonicalUrl);
   const rules = config.alerts?.rules ?? [];
   const matchingRule = selectMatchingRule(offer, rules);
-  const effectiveRule = matchingRule || (bypassAlertRules ? { id: 'manual-monitor-priority' } : null);
+  const effectiveRule = matchingRule || (bypassAlertRules ? manualPriorityRule(rules) : null);
   const transition = decideAvailabilityWindow({
     previous,
     offer,
@@ -1082,6 +1090,52 @@ function dedupeScanItemsPreferManual(scanItems) {
   return [...byKey.values(), ...passthrough];
 }
 
+function snapshotOfferForListingAbsence(snapshot) {
+  const raw = snapshot.raw ?? {};
+  return {
+    ...raw,
+    source: raw.source ?? snapshot.source ?? 'listing',
+    productId: snapshot.productId,
+    basePartNumber: snapshot.basePartNumber ?? raw.basePartNumber ?? null,
+    canonicalUrl: snapshot.canonicalUrl,
+    url: raw.url ?? snapshot.canonicalUrl,
+    title: snapshot.title ?? raw.title ?? null,
+    model: snapshot.model ?? raw.model ?? null,
+    chip: snapshot.chip ?? raw.chip ?? null,
+    cpuCores: snapshot.cpuCores ?? raw.cpuCores ?? null,
+    gpuCores: snapshot.gpuCores ?? raw.gpuCores ?? null,
+    memory: snapshot.memory ?? raw.memory ?? null,
+    memoryText: snapshot.memoryText ?? raw.memoryText ?? null,
+    storage: snapshot.storage ?? raw.storage ?? null,
+    storageText: snapshot.storageText ?? raw.storageText ?? null,
+    price: snapshot.price ?? raw.price ?? null,
+    availabilityStatus: 'unavailable',
+    scanEvidence: {
+      ...(raw.scanEvidence ?? {}),
+      sourceType: 'listing_absence',
+      listingTilePresent: false,
+    },
+  };
+}
+
+function missingListingItemsFromSnapshots({ repo, activeItems, listingSucceeded }) {
+  if (!listingSucceeded || typeof repo.listOfferSnapshots !== 'function') {
+    return [];
+  }
+
+  const activeKeys = new Set(activeItems.map(scanItemKey).filter(Boolean));
+  const limit = Math.max(1000, activeKeys.size * 4);
+  return repo
+    .listOfferSnapshots({ limit })
+    .filter((snapshot) => snapshot.source === 'listing')
+    .filter((snapshot) => snapshot.canonicalUrl && !activeKeys.has(snapshot.canonicalUrl))
+    .map((snapshot) => ({
+      offer: snapshotOfferForListingAbsence(snapshot),
+      isManual: false,
+      isMissingListing: true,
+    }));
+}
+
 function dynamicVariantsEnabled(config) {
   return config.apple?.dynamicVariantsEnabled === true;
 }
@@ -1143,7 +1197,7 @@ function compactScanEvidence(offer, item) {
 }
 
 function recordPassiveScanEvidence({ repo, config, runId, item, offer, result, now, summary }) {
-  if (!scanEvidenceEnabled(config, repo)) {
+  if (!scanEvidenceEnabled(config, repo) || config.observability?.scanEvidenceMode !== 'all') {
     return;
   }
 
@@ -1170,7 +1224,7 @@ function recordPassiveScanEvidence({ repo, config, runId, item, offer, result, n
 }
 
 function prunePassiveScanEvidence({ repo, config, now, summary }) {
-  if (!scanEvidenceEnabled(config, repo) || typeof repo.pruneScanEvidence !== 'function') {
+  if (typeof repo.pruneScanEvidence !== 'function') {
     return;
   }
   const retentionHours = Math.max(1, Number(config.observability?.scanEvidenceRetentionHours ?? 24));
@@ -1185,6 +1239,25 @@ function prunePassiveScanEvidence({ repo, config, now, summary }) {
     });
   } catch (error) {
     summary.errors.push({ message: `scan evidence prune failed: ${error.message}` });
+  }
+}
+
+function pruneScanRuns({ repo, config, now, summary }) {
+  if (typeof repo.pruneScanRuns !== 'function') {
+    return;
+  }
+  const retentionHours = Math.max(1, Number(config.observability?.scanRunRetentionHours ?? 24));
+  const nowMs = Date.parse(now);
+  if (!Number.isFinite(nowMs)) {
+    return;
+  }
+
+  try {
+    repo.pruneScanRuns({
+      before: toUtc8Iso(new Date(nowMs - retentionHours * 60 * 60 * 1000)),
+    });
+  } catch (error) {
+    summary.errors.push({ message: `scan run prune failed: ${error.message}` });
   }
 }
 
@@ -1237,13 +1310,56 @@ async function scanOnce({ config, repo, fetchImpl = fetch, now = nowUtc8Iso(), s
   try {
     const concurrency = Math.max(1, Number(config.apple?.scanConcurrency ?? 1));
     const listingUrls = config.apple?.listingEnabled === false ? [] : config.apple?.listingUrls ?? [];
-    const listingItems = await collectScanItems({
-      urls: listingUrls,
-      concurrency,
-      scanner: (url) => scanListingUrl({ url, config, fetchImpl }),
-      isManual: false,
-      summary,
-    });
+    const manualSummaryCanConfirm = manualNotificationCanConfirm(config);
+    const manualOffers = [];
+    const manualAlertResults = [];
+    const processedKeys = new Set();
+
+    const processScanItems = async (scanItems) => {
+      for (const item of scanItems) {
+        const offer = ensureCanonicalOfferUrl(item.offer);
+        if (!offer.canonicalUrl) {
+          summary.errors.push({ productId: offer.productId, message: 'missing canonicalUrl' });
+          continue;
+        }
+
+        const key = scanItemKey(item);
+        if (key) {
+          processedKeys.add(key);
+        }
+        if (item.isManual) {
+          manualOffers.push(offer);
+        }
+
+        summary.scannedOffers += 1;
+        const processConfig = item.shadowOnly
+          ? { ...config, alerts: { ...(config.alerts ?? {}), rules: [] } }
+          : config;
+        const result = await processOffer({
+          repo,
+          config: processConfig,
+          offer,
+          now,
+          fetchImpl,
+          telegramDeliveryEnabled: false,
+          ntfyDeliveryEnabled: false,
+          retryOnNotificationFailure: !(item.isManual && manualSummaryCanConfirm),
+          bypassAlertRules: item.isManual && !item.shadowOnly,
+        });
+        recordPassiveScanEvidence({ repo, config, runId, item, offer, result, now, summary });
+        if (result.matched) {
+          summary.matchedOffers += 1;
+        }
+        if (result.alerted) {
+          summary.alertsCreated += 1;
+          summary.deliveryEvents += result.eventsRecorded;
+          if (item.isManual) {
+            manualAlertResults.push(result);
+          }
+        }
+      }
+    };
+
     const manualItems = await collectScanItems({
       urls: config.apple?.manualUrls ?? [],
       concurrency,
@@ -1251,6 +1367,35 @@ async function scanOnce({ config, repo, fetchImpl = fetch, now = nowUtc8Iso(), s
       isManual: true,
       summary,
     });
+    await processScanItems(dedupeScanItemsPreferManual(manualItems));
+
+    const pendingManualRetry = pendingManualTelegramRetry(repo);
+    const manualTelegramAlertResults = mergeAlertResults(pendingManualRetry.alertResults, manualAlertResults);
+    const manualTelegramOffers = mergeManualOffers(pendingManualRetry.manualOffers, manualOffers);
+    const manualTelegramSummary = await recordManualTelegramSummary({
+      repo,
+      config,
+      manualOffers: manualTelegramOffers,
+      alertResults: manualTelegramAlertResults,
+      now,
+      fetchImpl,
+    });
+    summary.deliveryEvents += manualTelegramSummary.eventsRecorded;
+    if (manualTelegramSummary.status === 'failed') {
+      saveManualTelegramRetry(repo, manualTelegramAlertResults, manualTelegramOffers, now);
+    } else if (pendingManualRetry.alertResults.length > 0 && manualTelegramSummary.status !== 'skipped') {
+      clearManualTelegramRetry(repo, now);
+    }
+
+    const listingErrorCountBefore = summary.errors.length;
+    const listingItems = await collectScanItems({
+      urls: listingUrls,
+      concurrency,
+      scanner: (url) => scanListingUrl({ url, config, fetchImpl }),
+      isManual: false,
+      summary,
+    });
+    const listingSucceeded = listingUrls.length > 0 && summary.errors.length === listingErrorCountBefore;
     let dynamicItems = [];
     if (dynamicVariantsEnabled(config)) {
       const existingKeys = new Set([...listingItems, ...manualItems].map(scanItemKey).filter(Boolean));
@@ -1277,68 +1422,22 @@ async function scanOnce({ config, repo, fetchImpl = fetch, now = nowUtc8Iso(), s
       });
       summary.dynamicVariantsScanned = dynamicItems.length;
     }
-    const scanItems = dedupeScanItemsPreferManual([...listingItems, ...dynamicItems, ...manualItems]);
-    const manualSummaryCanConfirm = manualNotificationCanConfirm(config);
-
-    const manualOffers = [];
-    const manualAlertResults = [];
-
-    for (const item of scanItems) {
-      const offer = ensureCanonicalOfferUrl(item.offer);
-      if (!offer.canonicalUrl) {
-        summary.errors.push({ productId: offer.productId, message: 'missing canonicalUrl' });
-        continue;
-      }
-      if (item.isManual) {
-        manualOffers.push(offer);
-      }
-
-      summary.scannedOffers += 1;
-      const processConfig = item.shadowOnly
-        ? { ...config, alerts: { ...(config.alerts ?? {}), rules: [] } }
-        : config;
-      const result = await processOffer({
-        repo,
-        config: processConfig,
-        offer,
-        now,
-        fetchImpl,
-        telegramDeliveryEnabled: false,
-        ntfyDeliveryEnabled: false,
-        retryOnNotificationFailure: !(item.isManual && manualSummaryCanConfirm),
-        bypassAlertRules: item.isManual && !item.shadowOnly,
-      });
-      recordPassiveScanEvidence({ repo, config, runId, item, offer, result, now, summary });
-      if (result.matched) {
-        summary.matchedOffers += 1;
-      }
-      if (result.alerted) {
-        summary.alertsCreated += 1;
-        summary.deliveryEvents += result.eventsRecorded;
-        if (item.isManual) {
-          manualAlertResults.push(result);
-        }
-      }
-    }
-    prunePassiveScanEvidence({ repo, config, now, summary });
-
-    const pendingManualRetry = pendingManualTelegramRetry(repo);
-    const manualTelegramAlertResults = mergeAlertResults(pendingManualRetry.alertResults, manualAlertResults);
-    const manualTelegramOffers = mergeManualOffers(pendingManualRetry.manualOffers, manualOffers);
-    const manualTelegramSummary = await recordManualTelegramSummary({
+    const missingListingItems = missingListingItemsFromSnapshots({
       repo,
-      config,
-      manualOffers: manualTelegramOffers,
-      alertResults: manualTelegramAlertResults,
-      now,
-      fetchImpl,
+      activeItems: [...listingItems, ...dynamicItems, ...manualItems],
+      listingSucceeded,
     });
-    summary.deliveryEvents += manualTelegramSummary.eventsRecorded;
-    if (manualTelegramSummary.status === 'failed') {
-      saveManualTelegramRetry(repo, manualTelegramAlertResults, manualTelegramOffers, now);
-    } else if (pendingManualRetry.alertResults.length > 0 && manualTelegramSummary.status !== 'skipped') {
-      clearManualTelegramRetry(repo, now);
-    }
+    const optionalScanItems = dedupeScanItemsPreferManual([...listingItems, ...dynamicItems, ...missingListingItems]).filter(
+      (item) => {
+        const key = scanItemKey(item);
+        return !key || !processedKeys.has(key);
+      },
+    );
+    await processScanItems(optionalScanItems);
+
+    prunePassiveScanEvidence({ repo, config, now, summary });
+    pruneScanRuns({ repo, config, now, summary });
+
     summary.deliveryEvents += await recordPeriodicTelegramSeparator({
       repo,
       config,

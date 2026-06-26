@@ -198,6 +198,62 @@ test('repository records, lists, and prunes passive scan evidence', () => {
   db.close();
 });
 
+test('repository prunes scan evidence and scan runs in bounded batches', () => {
+  const db = openDatabase(tempDbPath());
+  const repo = createRepository(db);
+
+  const firstRunId = repo.startScanRun({
+    startedAt: '2026-05-18T18:00:00+08:00',
+    source: 'scheduled',
+  });
+  repo.finishScanRun(firstRunId, {
+    finishedAt: '2026-05-18T18:00:01+08:00',
+    status: 'ok',
+    scannedCount: 1,
+    matchedCount: 0,
+    alertCount: 0,
+  });
+  const secondRunId = repo.startScanRun({
+    startedAt: '2026-05-18T18:10:00+08:00',
+    source: 'scheduled',
+  });
+  repo.finishScanRun(secondRunId, {
+    finishedAt: '2026-05-18T18:10:01+08:00',
+    status: 'ok',
+    scannedCount: 1,
+    matchedCount: 0,
+    alertCount: 0,
+  });
+
+  for (const [runId, productId] of [
+    [firstRunId, 'G1CEPCH/A'],
+    [secondRunId, 'G1CE8CH/A'],
+  ]) {
+    repo.recordScanEvidence({
+      runId,
+      sourceType: 'detail',
+      sourceUrl: `https://www.apple.com.cn/shop/product/${productId.split('/')[0].toLowerCase()}/a`,
+      canonicalUrl: `https://www.apple.com.cn/shop/product/${productId.split('/')[0].toLowerCase()}/a`,
+      productId,
+      fingerprint: `ofp_${productId}`,
+      availabilityStatus: 'unavailable',
+      matchedRule: false,
+      evidence: { productId },
+      htmlSha256: null,
+      createdAt: '2026-05-18T18:30:00+08:00',
+    });
+  }
+
+  assert.equal(repo.pruneScanEvidence({ before: '2026-05-18T19:00:00+08:00', limit: 1 }), 1);
+  assert.equal(db.prepare('select count(*) as count from scan_evidence').get().count, 1);
+  assert.equal(repo.pruneScanRuns({ before: '2026-05-18T19:00:00+08:00', limit: 10 }), 1);
+  assert.equal(db.prepare('select count(*) as count from scan_runs').get().count, 1);
+  assert.equal(repo.pruneScanEvidence({ before: '2026-05-18T19:00:00+08:00', limit: 10 }), 1);
+  assert.equal(repo.pruneScanRuns({ before: '2026-05-18T19:00:00+08:00', limit: 10 }), 1);
+  assert.equal(db.prepare('select count(*) as count from scan_runs').get().count, 0);
+  db.close();
+});
+
 test('backupDatabase creates a timestamped SQLite backup', async () => {
   const dbPath = tempDbPath();
   const db = openDatabase(dbPath);

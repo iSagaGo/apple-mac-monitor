@@ -15,35 +15,60 @@ function tempDb() {
   return { db, repo: createRepository(db) };
 }
 
-function macStudioListingHtml() {
+function refurbListingHtml(tiles) {
   const bootstrap = {
     dictionaries: {
       dimensions: {
-        dimensionCapacity: { '16tb': { text: '16TB' } },
-        refurbClearModel: { macstudio: { text: 'Mac Studio' } },
-        tsMemorySize: { '512gb': { text: '512GB' } },
+        dimensionCapacity: {
+          '256gb': { text: '256GB' },
+          '4tb': { text: '4TB' },
+          '16tb': { text: '16TB' },
+        },
+        refurbClearModel: {
+          macmini: { text: 'Mac mini' },
+          macstudio: { text: 'Mac Studio' },
+        },
+        tsMemorySize: {
+          '16gb': { text: '16GB' },
+          '512gb': { text: '512GB' },
+        },
       },
     },
-    tiles: [
-      {
-        productDetailsUrl: '/shop/product/g1cepch/a?fnode=session',
-        partNumber: 'G1CEPCH/A',
-        title: 'Refurbished Mac Studio Apple M3 Ultra chip with 32-Core CPU and 80-Core GPU',
-        price: {
-          basePartNumber: 'G1CEP',
-          currentPrice: { amount: 'RMB 92,399', raw_amount: '92399.00' },
-        },
-        filters: {
-          dimensions: {
-            dimensionCapacity: '16tb',
-            refurbClearModel: 'macstudio',
-            tsMemorySize: '512gb',
-          },
-        },
-      },
-    ],
+    tiles,
   };
   return `<script>window.REFURB_GRID_BOOTSTRAP = ${JSON.stringify(bootstrap)};</script>`;
+}
+
+function listingTile({
+  partNumber = 'G1CEPCH/A',
+  pathProductId = 'g1cepch',
+  title = 'Refurbished Mac Studio Apple M3 Ultra chip with 32-Core CPU and 80-Core GPU',
+  model = 'macstudio',
+  memory = '512gb',
+  storage = '16tb',
+  priceAmount = 'RMB 92,399',
+  priceRaw = '92399.00',
+} = {}) {
+  return {
+    productDetailsUrl: `/shop/product/${pathProductId}/a?fnode=session`,
+    partNumber,
+    title,
+    price: {
+      basePartNumber: partNumber.split('/')[0],
+      currentPrice: { amount: priceAmount, raw_amount: priceRaw },
+    },
+    filters: {
+      dimensions: {
+        dimensionCapacity: storage,
+        refurbClearModel: model,
+        tsMemorySize: memory,
+      },
+    },
+  };
+}
+
+function macStudioListingHtml() {
+  return refurbListingHtml([listingTile()]);
 }
 
 function macStudioDetailHtml({ productId, pathProductId, available = false }) {
@@ -156,6 +181,141 @@ test('scanOnce records dry-run alerts for a matching available Mac Studio listin
   db.close();
 });
 
+test('scanOnce treats a missing listing card as unavailable so a returning item alerts again', async () => {
+  const listingUrl = 'https://www.apple.com.cn/shop/refurbished/mac/mac-studio';
+  const g1cedUrl = 'https://www.apple.com.cn/shop/product/g1cedch/a';
+  const { db, repo } = tempDb();
+  const config = scannerConfig({
+    apple: { listingUrls: [listingUrl] },
+    delivery: {
+      localEventsEnabled: false,
+      telegramEnabled: false,
+    },
+  });
+  const macStudioG1ced = refurbListingHtml([
+    listingTile({
+      partNumber: 'G1CEDCH/A',
+      pathProductId: 'g1cedch',
+      storage: '4tb',
+      priceAmount: 'RMB 69,399',
+      priceRaw: '69399.00',
+    }),
+  ]);
+  const noMacStudioStock = refurbListingHtml([
+    listingTile({
+      partNumber: 'FU9D3CH/A',
+      pathProductId: 'fu9d3ch',
+      title: 'Refurbished Mac mini Apple M4 chip with 10-Core CPU and 10-Core GPU',
+      model: 'macmini',
+      memory: '16gb',
+      storage: '256gb',
+      priceAmount: 'RMB 3,799',
+      priceRaw: '3799.00',
+    }),
+  ]);
+
+  const first = await scanOnce({
+    config,
+    repo,
+    fetchImpl: fakeFetch({ [listingUrl]: macStudioG1ced }),
+    now: '2026-06-25T17:50:00+08:00',
+  });
+  const soldOut = await scanOnce({
+    config,
+    repo,
+    fetchImpl: fakeFetch({ [listingUrl]: noMacStudioStock }),
+    now: '2026-06-25T17:51:00+08:00',
+  });
+  const stateAfterSoldOut = repo.getOfferState(g1cedUrl);
+  const restocked = await scanOnce({
+    config,
+    repo,
+    fetchImpl: fakeFetch({ [listingUrl]: macStudioG1ced }),
+    now: '2026-06-25T17:52:00+08:00',
+  });
+
+  assert.equal(first.alertsCreated, 1);
+  assert.equal(soldOut.alertsCreated, 0);
+  assert.equal(stateAfterSoldOut.status, 'unavailable');
+  assert.equal(restocked.alertsCreated, 1);
+  assert.equal(repo.listAvailabilityWindows({ limit: 10 }).filter((window) => window.canonicalUrl === g1cedUrl).length, 2);
+  db.close();
+});
+
+test('scanOnce closes missing listing cards even when alert-mode dynamic variants fail', async () => {
+  const listingUrl = 'https://www.apple.com.cn/shop/refurbished/mac/mac-studio';
+  const manualUrl = 'https://www.apple.com.cn/shop/product/g1cepch/a';
+  const g1cedUrl = 'https://www.apple.com.cn/shop/product/g1cedch/a';
+  const { db, repo } = tempDb();
+  const config = scannerConfig({
+    apple: {
+      listingEnabled: true,
+      listingUrls: [listingUrl],
+      manualUrls: [manualUrl],
+      dynamicVariantsEnabled: true,
+      dynamicVariantMode: 'alert',
+    },
+    delivery: {
+      localEventsEnabled: false,
+      telegramEnabled: false,
+    },
+  });
+  const listingWithG1ced = refurbListingHtml([
+    listingTile({
+      partNumber: 'G1CEDCH/A',
+      pathProductId: 'g1cedch',
+      storage: '4tb',
+      priceAmount: 'RMB 69,399',
+      priceRaw: '69399.00',
+    }),
+  ]);
+  const listingWithoutMacStudio = refurbListingHtml([
+    listingTile({
+      partNumber: 'FU9D3CH/A',
+      pathProductId: 'fu9d3ch',
+      title: 'Refurbished Mac mini Apple M4 chip with 10-Core CPU and 10-Core GPU',
+      model: 'macmini',
+      memory: '16gb',
+      storage: '256gb',
+      priceAmount: 'RMB 3,799',
+      priceRaw: '3799.00',
+    }),
+  ]);
+  const manualHtml = macStudioDetailHtml({
+    productId: 'G1CEPCH/A',
+    pathProductId: 'g1cepch',
+    available: false,
+  });
+
+  await scanOnce({
+    config,
+    repo,
+    fetchImpl: fakeFetch({
+      [listingUrl]: listingWithG1ced,
+      [manualUrl]: manualHtml,
+    }),
+    now: '2026-06-25T17:50:00+08:00',
+  });
+  const soldOut = await scanOnce({
+    config,
+    repo,
+    fetchImpl: async (url) => {
+      if (url === listingUrl) {
+        return { ok: true, status: 200, text: async () => listingWithoutMacStudio };
+      }
+      if (url === manualUrl) {
+        return { ok: true, status: 200, text: async () => manualHtml };
+      }
+      return { ok: false, status: 500, text: async () => 'dynamic variant failed' };
+    },
+    now: '2026-06-25T17:51:00+08:00',
+  });
+
+  assert.equal(soldOut.errors.length > 0, true);
+  assert.equal(repo.getOfferState(g1cedUrl).status, 'unavailable');
+  db.close();
+});
+
 test('scanOnce stores unavailable manual detail without creating alerts', async () => {
   const manualUrl = 'https://www.apple.com.cn/shop/product/g1cepch/a';
   const detailHtml = fs.readFileSync(path.join(fixturesDir, 'g1cepch-detail.html'), 'utf8');
@@ -188,6 +348,7 @@ test('scanOnce records passive evidence for unavailable manual detail without cr
     apple: { manualUrls: [manualUrl] },
     observability: {
       scanEvidenceEnabled: true,
+      scanEvidenceMode: 'all',
     },
   });
 
@@ -213,6 +374,110 @@ test('scanOnce records passive evidence for unavailable manual detail without cr
   assert.equal(evidenceRows[0].evidence.title.includes('Mac Studio'), true);
   assert.equal(evidenceRows[0].evidence.availabilityEvidence.addToCartButtonDisabled, true);
   assert.equal(db.prepare('select count(*) as count from sms_events').get().count, 0);
+  db.close();
+});
+
+test('scanOnce does not record routine passive scan evidence unless diagnostic mode is all', async () => {
+  const manualUrl = 'https://www.apple.com.cn/shop/product/g1cepch/a';
+  const detailHtml = fs.readFileSync(path.join(fixturesDir, 'g1cepch-detail.html'), 'utf8');
+  const { db, repo } = tempDb();
+  const config = scannerConfig({
+    apple: { manualUrls: [manualUrl] },
+    observability: {
+      scanEvidenceEnabled: true,
+    },
+  });
+
+  const summary = await scanOnce({
+    config,
+    repo,
+    fetchImpl: fakeFetch({ [manualUrl]: detailHtml }),
+    now: '2026-05-18T20:00:00+08:00',
+  });
+
+  assert.equal(summary.scannedOffers, 1);
+  assert.equal(summary.matchedOffers, 1);
+  assert.equal(summary.alertsCreated, 0);
+  assert.equal(db.prepare('select count(*) as count from scan_evidence').get().count, 0);
+  db.close();
+});
+
+test('scanOnce prunes old scan run summaries using configured retention', async () => {
+  const { db, repo } = tempDb();
+  const config = scannerConfig({
+    observability: {
+      scanRunRetentionHours: 1,
+    },
+  });
+  const oldRunId = repo.startScanRun({
+    startedAt: '2026-05-18T18:00:00+08:00',
+    source: 'scheduled',
+  });
+  repo.finishScanRun(oldRunId, {
+    finishedAt: '2026-05-18T18:00:01+08:00',
+    status: 'ok',
+    scannedCount: 1,
+    matchedCount: 0,
+    alertCount: 0,
+  });
+  const recentRunId = repo.startScanRun({
+    startedAt: '2026-05-18T19:30:00+08:00',
+    source: 'scheduled',
+  });
+  repo.finishScanRun(recentRunId, {
+    finishedAt: '2026-05-18T19:30:01+08:00',
+    status: 'ok',
+    scannedCount: 1,
+    matchedCount: 0,
+    alertCount: 0,
+  });
+
+  await scanOnce({
+    config,
+    repo,
+    fetchImpl: fakeFetch({}),
+    now: '2026-05-18T20:00:00+08:00',
+  });
+
+  const rows = db.prepare('select started_at from scan_runs order by started_at').all();
+  assert.deepEqual(
+    rows.map((row) => row.started_at),
+    ['2026-05-18T19:30:00+08:00', '2026-05-18T20:00:00+08:00'],
+  );
+  db.close();
+});
+
+test('scanOnce prunes old scan evidence even when passive evidence recording is disabled', async () => {
+  const { db, repo } = tempDb();
+  const config = scannerConfig({
+    observability: {
+      scanEvidenceEnabled: false,
+      scanEvidenceRetentionHours: 1,
+    },
+  });
+
+  repo.recordScanEvidence({
+    runId: null,
+    sourceType: 'detail',
+    sourceUrl: 'https://www.apple.com.cn/shop/product/g1cepch/a',
+    canonicalUrl: 'https://www.apple.com.cn/shop/product/g1cepch/a',
+    productId: 'G1CEPCH/A',
+    fingerprint: 'ofp_old',
+    availabilityStatus: 'unavailable',
+    matchedRule: false,
+    evidence: { title: 'old evidence' },
+    htmlSha256: null,
+    createdAt: '2026-05-18T18:00:00+08:00',
+  });
+
+  await scanOnce({
+    config,
+    repo,
+    fetchImpl: fakeFetch({}),
+    now: '2026-05-18T20:00:00+08:00',
+  });
+
+  assert.equal(db.prepare('select count(*) as count from scan_evidence').get().count, 0);
   db.close();
 });
 
@@ -258,6 +523,7 @@ test('scanOnce discovers Mac Studio detail variants in shadow mode without creat
     },
     observability: {
       scanEvidenceEnabled: true,
+      scanEvidenceMode: 'all',
     },
   });
 
@@ -526,6 +792,58 @@ test('processOffer alerts manual priority offers that were previously seen witho
   db.close();
 });
 
+test('processOffer applies the default repeat threshold to manual priority offers', async () => {
+  const { db, repo } = tempDb();
+  const config = scannerConfig({
+    alerts: {
+      rules: [
+        {
+          id: 'intentionally-non-matching-rule',
+          model: 'MacBook Pro',
+          memory: ['16gb'],
+          repeatAlertAfterSeconds: 60,
+        },
+      ],
+    },
+    delivery: {
+      localEventsEnabled: false,
+      telegramEnabled: false,
+    },
+  });
+  const offer = {
+    source: 'detail',
+    productId: 'G1CE3CH/A',
+    canonicalUrl: 'https://www.apple.com.cn/shop/product/g1ce3ch/a',
+    url: 'https://www.apple.com.cn/shop/product/g1ce3ch/a',
+    title: 'Mac Studio',
+    model: 'Mac Studio',
+    memory: '512gb',
+    storage: '1tb',
+    availabilityStatus: 'available',
+    price: { amount: 'RMB 63,099', rawAmount: 63099 },
+  };
+
+  const first = await processOffer({
+    repo,
+    config,
+    offer,
+    now: '2026-05-19T12:00:00+08:00',
+    bypassAlertRules: true,
+  });
+  const repeated = await processOffer({
+    repo,
+    config,
+    offer,
+    now: '2026-05-19T12:01:00+08:00',
+    bypassAlertRules: true,
+  });
+
+  assert.equal(first.alerted, true);
+  assert.equal(repeated.alerted, true);
+  assert.equal(repeated.reason, 'repeat_threshold_elapsed');
+  db.close();
+});
+
 test('scanOnce skips listing URLs when global listing scan is disabled', async () => {
   const listingUrl = 'https://www.apple.com.cn/shop/refurbished/mac/mac-studio';
   const manualUrl = 'https://www.apple.com.cn/shop/product/g1ce8ch/a';
@@ -567,6 +885,94 @@ test('scanOnce skips listing URLs when global listing scan is disabled', async (
   assert.deepEqual(requestedUrls, [manualUrl]);
   assert.equal(summary.scannedOffers, 1);
   assert.equal(repo.listOfferSnapshots({ limit: 10 }).length, 1);
+  db.close();
+});
+
+test('scanOnce fetches manual monitor URLs before optional listing URLs', async () => {
+  const listingUrl = 'https://www.apple.com.cn/shop/refurbished/mac/mac-studio';
+  const manualUrl = 'https://www.apple.com.cn/shop/product/g1ce8ch/a';
+  const { db, repo } = tempDb();
+  const requestedUrls = [];
+  const config = scannerConfig({
+    apple: {
+      listingEnabled: true,
+      listingUrls: [listingUrl],
+      manualUrls: [manualUrl],
+      scanConcurrency: 1,
+    },
+    delivery: {
+      telegramEnabled: false,
+    },
+  });
+  const responses = {
+    [manualUrl]: macStudioDetailHtml({
+      productId: 'G1CE8CH/A',
+      pathProductId: 'g1ce8ch',
+      available: false,
+    }),
+    [listingUrl]: macStudioListingHtml(),
+  };
+
+  await scanOnce({
+    config,
+    repo,
+    fetchImpl: async (url) => {
+      requestedUrls.push(url);
+      return { ok: true, status: 200, text: async () => responses[url] };
+    },
+    now: '2026-05-18T20:05:00+08:00',
+  });
+
+  assert.deepEqual(requestedUrls, [manualUrl, listingUrl]);
+  db.close();
+});
+
+test('scanOnce delivers manual alerts before optional listing scans', async () => {
+  const listingUrl = 'https://www.apple.com.cn/shop/refurbished/mac/mac-studio';
+  const manualUrl = 'https://www.apple.com.cn/shop/product/g1ce8ch/a';
+  const { db, repo } = tempDb();
+  const sequence = [];
+  const config = scannerConfig({
+    apple: {
+      listingEnabled: true,
+      listingUrls: [listingUrl],
+      manualUrls: [manualUrl],
+      scanConcurrency: 1,
+    },
+    telegram: {
+      botToken: 'dummy-token',
+      chatId: '987654321',
+      apiBaseUrl: 'https://telegram.example.test',
+      separatorEnabled: false,
+    },
+  });
+  const responses = {
+    [manualUrl]: macStudioDetailHtml({
+      productId: 'G1CE8CH/A',
+      pathProductId: 'g1ce8ch',
+      available: true,
+    }),
+    [listingUrl]: macStudioListingHtml(),
+  };
+
+  await scanOnce({
+    config,
+    repo,
+    fetchImpl: async (url, options = {}) => {
+      if (options.method === 'POST' && String(url).includes('telegram.example.test')) {
+        sequence.push('telegram');
+        return { ok: true, json: async () => ({ ok: true, result: { message_id: 1 } }) };
+      }
+      sequence.push(url);
+      return { ok: true, status: 200, text: async () => responses[url] };
+    },
+    now: '2026-05-18T20:05:00+08:00',
+  });
+
+  const firstTelegramIndex = sequence.indexOf('telegram');
+  const listingIndex = sequence.indexOf(listingUrl);
+  assert.equal(firstTelegramIndex > -1, true);
+  assert.equal(firstTelegramIndex < listingIndex, true);
   db.close();
 });
 

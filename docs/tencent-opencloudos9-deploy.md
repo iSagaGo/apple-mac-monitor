@@ -68,15 +68,22 @@ DATA_DIR=/app/data
 
 APPLE_LISTING_URLS=https://www.apple.com.cn/shop/refurbished/mac/mac-studio
 APPLE_LISTING_ENABLED=false
-APPLE_MANUAL_URLS=https://www.apple.com.cn/shop/product/g1cepch/a,https://www.apple.com.cn/shop/product/g1ce8ch/a
+APPLE_DYNAMIC_VARIANTS_ENABLED=false
+APPLE_DYNAMIC_VARIANTS_MODE=shadow
+APPLE_MANUAL_URLS=https://www.apple.com.cn/shop/product/g1cepch/a,https://www.apple.com.cn/shop/product/g1ce8ch/a,https://www.apple.com.cn/shop/product/g1cedch/a,https://www.apple.com.cn/shop/product/g1ce3ch/a,https://www.apple.com.cn/shop/product/g1cejch/a
 
 SCHEDULER_ENABLED=true
 SCAN_INTERVAL_SECONDS=10
+SCAN_EVIDENCE_ENABLED=false
+SCAN_EVIDENCE_MODE=minimal
+SCAN_EVIDENCE_RETENTION_HOURS=24
+SCAN_RUN_RETENTION_HOURS=24
 
 ALERT_RULE_ID=mac-studio-512gb
 ALERT_DISABLED=false
 ALERT_MODEL=Mac Studio
 ALERT_MEMORY=512gb
+ALERT_REPEAT_AFTER_SECONDS=120
 
 TG_NOTIFY_ENABLED=true
 TG_PROXY_ENABLED=false
@@ -93,6 +100,8 @@ SMS_DRY_RUN=true
 - 腾讯云短信审核完成前，先保持 `SMS_DRY_RUN=true`。
 - `APPLE_LISTING_ENABLED=false` 表示暂时禁用全局抓取页，只扫描独立监控页面；后续要恢复全局抓取时改成 `true`。
 - `APPLE_MANUAL_URLS` 用英文逗号分隔多条独立监控页面。
+- `SCAN_EVIDENCE_ENABLED=false` 是生产推荐值，避免把每次扫描的诊断证据写入 SQLite；只有排查漏扫时才临时设置 `SCAN_EVIDENCE_ENABLED=true` 和 `SCAN_EVIDENCE_MODE=all`。
+- `SCAN_RUN_RETENTION_HOURS` 控制扫描摘要保留时长，避免 10 秒一次的 `scan_runs` 长期累积。
 - Web 页面里保存的扫描来源和筛选规则会进入 SQLite，不会只存在浏览器缓存。
 
 ## 5. 启动服务

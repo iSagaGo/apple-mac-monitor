@@ -370,14 +370,14 @@ function manualMonitorTelegramText(payload) {
   const unavailableOffers = manualOffers.filter((offer) => offer.availabilityStatus !== 'available');
 
   return [
-    payload.detectedAt ? `<b>提示时间：${escapeTelegramHtml(formatUtc8DisplayTime(payload.detectedAt))}</b>` : null,
+    payload.detectedAt ? `<b>提示时间： ${escapeTelegramHtml(formatUtc8DisplayTime(payload.detectedAt))}</b>` : null,
     '',
     'Apple 翻新 Mac 独立监控提醒',
     '',
-    '可购买：',
+    '可购买:',
     ...renderOfferList(availableOffers),
     '',
-    '不可购买：',
+    '不可购买:',
     ...renderOfferList(unavailableOffers, { includeLinks: false }),
   ]
     .filter((line) => line !== null)
@@ -414,7 +414,7 @@ function alertTelegramText(payload) {
   }
 
   return [
-    payload.detectedAt ? `<b>提示时间：${escapeTelegramHtml(formatUtc8DisplayTime(payload.detectedAt))}</b>` : null,
+    payload.detectedAt ? `<b>提示时间： ${escapeTelegramHtml(formatUtc8DisplayTime(payload.detectedAt))}</b>` : null,
     '',
     'Apple 翻新 Mac 有货提醒',
     payload.productLabel ? escapeTelegramHtml(payload.productLabel) : null,

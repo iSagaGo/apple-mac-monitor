@@ -95,7 +95,8 @@ function Invoke-ApplePageFetch {
 function Send-DesktopNotification {
     param(
         [Parameter(Mandatory = $true)] [string] $Title,
-        [Parameter(Mandatory = $true)] [string] $Message
+        [Parameter(Mandatory = $true)] [string] $Message,
+        [Parameter(Mandatory = $true)] [string] $Url
     )
 
     $alertId = [Guid]::NewGuid().ToString('N')
@@ -106,6 +107,7 @@ function Send-DesktopNotification {
         [ordered]@{
             title   = $Title
             message = $Message
+            url     = $Url
         } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $payloadPath -Encoding UTF8
 
         @'
@@ -137,13 +139,25 @@ $label.Size = New-Object System.Drawing.Size(696, 170)
 $label.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 11)
 $label.Text = [string] $payload.message
 
+$openButton = New-Object System.Windows.Forms.Button
+$openButton.Text = [string]::Concat([char[]] @(0x6253, 0x5f00, 0x8d2d, 0x4e70, 0x9875))
+$openButton.Size = New-Object System.Drawing.Size(140, 36)
+$openButton.Location = New-Object System.Drawing.Point(430, 214)
+$openButton.Enabled = -not [string]::IsNullOrWhiteSpace([string] $payload.url)
+$openButton.Add_Click({
+    Start-Process ([string] $payload.url)
+    $form.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $form.Close()
+})
+
 $button = New-Object System.Windows.Forms.Button
-$button.Text = 'OK'
+$button.Text = [string]::Concat([char[]] @(0x7ee7, 0x7eed, 0x63d0, 0x9192))
 $button.Size = New-Object System.Drawing.Size(120, 36)
 $button.Location = New-Object System.Drawing.Point(600, 214)
 $button.DialogResult = [System.Windows.Forms.DialogResult]::OK
 
 $form.Controls.Add($label)
+$form.Controls.Add($openButton)
 $form.Controls.Add($button)
 $form.AcceptButton = $button
 $form.Add_Shown({
@@ -216,7 +230,7 @@ function Send-Alert {
     }
 
     if ($Config.notifications.desktop) {
-        Send-DesktopNotification -Title $title -Message $message
+        Send-DesktopNotification -Title $title -Message $message -Url ([string] $Availability.Url)
     }
 }
 

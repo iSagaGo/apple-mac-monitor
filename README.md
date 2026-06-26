@@ -62,7 +62,7 @@ status-local-monitor.bat
 Edit `config\products.json` to add more products or tune behavior.
 
 - `intervalSeconds`: polling interval, currently `10`.
-- `repeatAlertAfterSeconds`: repeats the alert at most once per product per 60 seconds while the product remains available.
+- `repeatAlertAfterSeconds`: repeats the alert at most once per product per 120 seconds while the product remains available.
 - `notifications.openBrowser`: opens the product page when available.
 - Local Windows monitor only checks product URLs in `products`; it does not run the global refurbished listing scan.
 

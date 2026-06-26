@@ -303,6 +303,46 @@ test('alertTelegramText splits manual monitored products by purchase status', ()
   assert.doesNotMatch(text, /\n.*2026-05-18 23:20:00 UTC\+8$/);
 });
 
+test('alertTelegramText renders screenshot-style manual monitor summary', () => {
+  const text = alertTelegramText({
+    detectedAt: '2026-05-19T19:15:55+08:00',
+    manualOffers: [
+      {
+        title: '翻新 24 英寸 iMac Apple M4 芯片 (配备 8 核中央处理器和 8 核图形处理器) - 黄色',
+        memoryText: '16GB',
+        storageText: '512GB',
+        price: { amount: 'RMB 10,599' },
+        canonicalUrl: 'https://www.apple.com.cn/shop/product/g1e31ch/a',
+        availabilityStatus: 'available',
+      },
+      {
+        title: '翻新 Mac Studio Apple M3 Ultra 芯片 (配备 32 核中央处理器和 80 核图形处理器)',
+        memoryText: '512GB',
+        storageText: '16TB',
+        price: { amount: 'RMB 92,399' },
+        canonicalUrl: 'https://www.apple.com.cn/shop/product/g1cepch/a',
+        availabilityStatus: 'unavailable',
+      },
+    ],
+  });
+
+  assert.equal(
+    text,
+    [
+      '<b>提示时间： 2026-05-19 19:15:55 UTC+8</b>',
+      '',
+      'Apple 翻新 Mac 独立监控提醒',
+      '',
+      '可购买:',
+      '1. 翻新 24 英寸 iMac Apple M4 芯片 (配备 8 核中央处理器和 8 核图形处理器) - 黄色 / 16GB / 512GB / RMB 10,599',
+      'https://www.apple.com.cn/shop/product/g1e31ch/a',
+      '',
+      '不可购买:',
+      '1. 翻新 Mac Studio Apple M3 Ultra 芯片 (配备 32 核中央处理器和 80 核图形处理器) / 512GB / 16TB / RMB 92,399',
+    ].join('\n'),
+  );
+});
+
 test('telegramSeparatorText renders bold arrow-only directional separators', () => {
   const up = telegramSeparatorText({ detectedAt: '2026-05-18T23:20:00+08:00', direction: 'up' });
   const down = telegramSeparatorText({ detectedAt: '2026-05-19T05:20:00+08:00', direction: 'down' });

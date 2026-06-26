@@ -110,7 +110,9 @@ test('loadConfig reads .env files without PowerShell environment variables', () 
       'NTFY_ACCESS_TOKEN=tk_testtoken',
       'NTFY_PRIORITY=urgent',
       'SCAN_EVIDENCE_ENABLED=true',
+      'SCAN_EVIDENCE_MODE=all',
       'SCAN_EVIDENCE_RETENTION_HOURS=48',
+      'SCAN_RUN_RETENTION_HOURS=12',
       'MONITOR_HEALTH_ALERTS_ENABLED=true',
       'MONITOR_HEALTH_ALERT_CONSECUTIVE_FAILURES=2',
       'MONITOR_HEALTH_ALERT_MIN_SCANNED_OFFERS=5',
@@ -137,7 +139,9 @@ test('loadConfig reads .env files without PowerShell environment variables', () 
   assert.equal(config.ntfy.accessToken, 'tk_testtoken');
   assert.equal(config.ntfy.priority, 'urgent');
   assert.equal(config.observability.scanEvidenceEnabled, true);
+  assert.equal(config.observability.scanEvidenceMode, 'all');
   assert.equal(config.observability.scanEvidenceRetentionHours, 48);
+  assert.equal(config.observability.scanRunRetentionHours, 12);
   assert.equal(config.observability.healthAlertsEnabled, true);
   assert.equal(config.observability.healthAlertConsecutiveFailures, 2);
   assert.equal(config.observability.healthAlertMinScannedOffers, 5);

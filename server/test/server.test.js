@@ -29,6 +29,8 @@ function testConfig() {
     },
     apple: {
       listingEnabled: false,
+      dynamicVariantsEnabled: false,
+      dynamicVariantMode: 'shadow',
       listingUrls: [],
       manualUrls: [],
       requestTimeoutMs: 1000,
@@ -198,28 +200,34 @@ test('HTTP API persists scan sources and manual scan uses saved sources', async 
     'content-type': 'application/json',
   };
   const payload = {
+    listingEnabled: true,
+    dynamicVariantsEnabled: false,
     listingUrls: ['https://www.apple.com.cn/shop/refurbished/mac/mac-studio?filters=custom'],
     manualUrls: ['https://www.apple.com.cn/shop/product/g1cepch/a'],
   };
 
-  const update = await fetch(`${baseUrl}/api/sources`, {
-    method: 'PUT',
-    headers,
-    body: JSON.stringify(payload),
-  });
-  const sources = await fetch(`${baseUrl}/api/sources`, { headers });
-  const scan = await fetch(`${baseUrl}/api/scan/run`, { method: 'POST', headers });
+  try {
+    const update = await fetch(`${baseUrl}/api/sources`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const sources = await fetch(`${baseUrl}/api/sources`, { headers });
+    const scan = await fetch(`${baseUrl}/api/scan/run`, { method: 'POST', headers });
 
-  assert.equal(update.status, 200);
-  assert.deepEqual((await update.json()).sources, { ...payload, listingEnabled: false });
-  assert.equal(scan.status, 200);
-  assert.deepEqual((await sources.json()).sources, { ...payload, listingEnabled: false });
-  assert.equal(capturedConfig.apple.listingEnabled, false);
-  assert.deepEqual(capturedConfig.apple.listingUrls, payload.listingUrls);
-  assert.deepEqual(capturedConfig.apple.manualUrls, payload.manualUrls);
-
-  server.close();
-  db.close();
+    assert.equal(update.status, 200);
+    assert.deepEqual((await update.json()).sources, { ...payload, dynamicVariantMode: 'shadow' });
+    assert.equal(scan.status, 200);
+    assert.deepEqual((await sources.json()).sources, { ...payload, dynamicVariantMode: 'shadow' });
+    assert.equal(capturedConfig.apple.listingEnabled, true);
+    assert.equal(capturedConfig.apple.dynamicVariantsEnabled, false);
+    assert.equal(capturedConfig.apple.dynamicVariantMode, 'shadow');
+    assert.deepEqual(capturedConfig.apple.listingUrls, payload.listingUrls);
+    assert.deepEqual(capturedConfig.apple.manualUrls, payload.manualUrls);
+  } finally {
+    server.close();
+    db.close();
+  }
 });
 
 test('HTTP local events API returns pending local events for the Windows script', async () => {

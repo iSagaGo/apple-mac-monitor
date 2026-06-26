@@ -122,6 +122,9 @@ Assert-Equal ($sameUrlFirstKey -ne $sameUrlSecondKey) $true 'distinguishes diffe
 
 $runMonitorSource = Get-Content -LiteralPath (Join-Path $repoRoot 'run-monitor.ps1') -Raw -Encoding UTF8
 Assert-Match $runMonitorSource 'ShowDialog\(' 'uses a manual-close desktop alert dialog'
+Assert-Match $runMonitorSource 'url\s*=\s*\$Url' 'passes the product URL into the desktop alert payload'
+Assert-Match $runMonitorSource '0x6253,\s*0x5f00,\s*0x8d2d,\s*0x4e70,\s*0x9875' 'desktop alert dialog includes a purchase-page button'
+Assert-Match $runMonitorSource 'Start-Process\s+\(\[string\]\s*\$payload\.url\)' 'purchase-page button opens the alert product URL'
 Assert-Equal ([bool] ($runMonitorSource -match 'ShowBalloonTip\(10000\)|Popup\(\$Message,\s*10')) $false 'does not use auto-closing desktop alert timers'
 Assert-Match $runMonitorSource "-STA" 'launches desktop alert dialog in an STA PowerShell process'
 Assert-Match $runMonitorSource "WindowStyle Normal" 'launches desktop alert dialog from a visible PowerShell process'
@@ -136,6 +139,71 @@ $statusMonitorSource = Get-Content -LiteralPath (Join-Path $repoRoot 'status-mon
 Assert-Match $startMonitorSource 'Win32_Process' 'start script verifies monitor process command line'
 Assert-Match $stopMonitorSource 'Win32_Process' 'stop script verifies monitor process command line before stopping'
 Assert-Match $statusMonitorSource 'Win32_Process' 'status script verifies monitor process command line'
+
+$watchScriptPath = Join-Path $repoRoot 'watch-monitor-logs.ps1'
+Assert-Equal (Test-Path -LiteralPath $watchScriptPath) $true 'provides a combined local and remote log watcher script'
+if (Test-Path -LiteralPath $watchScriptPath) {
+    $watchScriptSource = Get-Content -LiteralPath $watchScriptPath -Raw -Encoding UTF8
+    $watchParseTokens = $null
+    $watchParseErrors = $null
+    [System.Management.Automation.Language.Parser]::ParseFile($watchScriptPath, [ref] $watchParseTokens, [ref] $watchParseErrors) | Out-Null
+    Assert-Equal @($watchParseErrors).Count 0 'watcher script parses as PowerShell'
+    Assert-Match $watchScriptSource 'param\s*\(' 'watcher script exposes parameters'
+    Assert-Match $watchScriptSource 'docker compose logs' 'watcher script can read remote Docker logs'
+    Assert-Match $watchScriptSource 'status-monitor\.ps1' 'watcher script includes local strong-alert status'
+    Assert-Equal ([bool] ($watchScriptSource -match '(Get-Content|cat|type)\s+.*\.env')) $false 'watcher script does not print raw env files'
+}
+
+$guardScriptPath = Join-Path $repoRoot 'ensure-monitor-running.ps1'
+Assert-Equal (Test-Path -LiteralPath $guardScriptPath) $true 'provides a local monitor guard script'
+if (Test-Path -LiteralPath $guardScriptPath) {
+    $guardScriptSource = Get-Content -LiteralPath $guardScriptPath -Raw -Encoding UTF8
+    $guardParseTokens = $null
+    $guardParseErrors = $null
+    [System.Management.Automation.Language.Parser]::ParseFile($guardScriptPath, [ref] $guardParseTokens, [ref] $guardParseErrors) | Out-Null
+    Assert-Equal @($guardParseErrors).Count 0 'guard script parses as PowerShell'
+    Assert-Match $guardScriptSource 'start-monitor\.ps1' 'guard script starts the local monitor when missing'
+    Assert-Match $guardScriptSource 'monitor-guard-\{0\}\.log' 'guard script writes a separate daily guard log'
+    Assert-Match $guardScriptSource 'Win32_Process' 'guard script verifies monitor process command line'
+    Assert-Equal ([bool] ($guardScriptSource -match 'Start-Process[\s\S]*-Wait')) $false 'guard script does not wait on a nested starter process'
+}
+
+$installGuardScriptPath = Join-Path $repoRoot 'install-monitor-guard.ps1'
+Assert-Equal (Test-Path -LiteralPath $installGuardScriptPath) $true 'provides an installer for the 30-minute monitor guard'
+if (Test-Path -LiteralPath $installGuardScriptPath) {
+    $installGuardSource = Get-Content -LiteralPath $installGuardScriptPath -Raw -Encoding UTF8
+    $installGuardParseTokens = $null
+    $installGuardParseErrors = $null
+    [System.Management.Automation.Language.Parser]::ParseFile($installGuardScriptPath, [ref] $installGuardParseTokens, [ref] $installGuardParseErrors) | Out-Null
+    Assert-Equal @($installGuardParseErrors).Count 0 'guard installer parses as PowerShell'
+    Assert-Match $installGuardSource 'AppleMacStockMonitorGuard' 'guard installer uses a stable scheduled task name'
+    Assert-Match $installGuardSource 'start-monitor-guard\.ps1' 'guard installer starts the user-mode monitor guard'
+    Assert-Match $installGuardSource 'Startup' 'guard installer creates a startup shortcut without requiring scheduler permissions'
+}
+
+$runGuardScriptPath = Join-Path $repoRoot 'run-monitor-guard.ps1'
+Assert-Equal (Test-Path -LiteralPath $runGuardScriptPath) $true 'provides a long-running 30-minute guard loop'
+if (Test-Path -LiteralPath $runGuardScriptPath) {
+    $runGuardSource = Get-Content -LiteralPath $runGuardScriptPath -Raw -Encoding UTF8
+    $runGuardParseTokens = $null
+    $runGuardParseErrors = $null
+    [System.Management.Automation.Language.Parser]::ParseFile($runGuardScriptPath, [ref] $runGuardParseTokens, [ref] $runGuardParseErrors) | Out-Null
+    Assert-Equal @($runGuardParseErrors).Count 0 'guard loop parses as PowerShell'
+    Assert-Match $runGuardSource 'ensure-monitor-running\.ps1' 'guard loop calls the single-check guard script'
+    Assert-Match $runGuardSource '1800' 'guard loop checks every 30 minutes'
+}
+
+$startGuardScriptPath = Join-Path $repoRoot 'start-monitor-guard.ps1'
+Assert-Equal (Test-Path -LiteralPath $startGuardScriptPath) $true 'provides a starter for the long-running guard'
+if (Test-Path -LiteralPath $startGuardScriptPath) {
+    $startGuardSource = Get-Content -LiteralPath $startGuardScriptPath -Raw -Encoding UTF8
+    $startGuardParseTokens = $null
+    $startGuardParseErrors = $null
+    [System.Management.Automation.Language.Parser]::ParseFile($startGuardScriptPath, [ref] $startGuardParseTokens, [ref] $startGuardParseErrors) | Out-Null
+    Assert-Equal @($startGuardParseErrors).Count 0 'guard starter parses as PowerShell'
+    Assert-Match $startGuardSource 'run-monitor-guard\.ps1' 'guard starter launches the long-running guard'
+    Assert-Match $startGuardSource 'Win32_Process' 'guard starter verifies guard process command line'
+}
 
 $now = [DateTime]::Parse('2026-05-18T18:30:00+08:00')
 $repeatAfter = [TimeSpan]::FromSeconds(60)

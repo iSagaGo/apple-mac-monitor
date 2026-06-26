@@ -138,10 +138,13 @@ function effectiveRules(repo, config) {
 
 function effectiveSources(repo, config) {
   const savedSources = repo.getSetting('scan_sources') || {};
+  const apple = config.apple || {};
   return {
-    listingEnabled: config.apple?.listingEnabled !== false,
-    listingUrls: savedSources.listingUrls || config.apple.listingUrls,
-    manualUrls: savedSources.manualUrls || config.apple.manualUrls,
+    listingEnabled: savedSources.listingEnabled ?? (apple.listingEnabled !== false),
+    dynamicVariantsEnabled: savedSources.dynamicVariantsEnabled ?? (apple.dynamicVariantsEnabled === true),
+    dynamicVariantMode: savedSources.dynamicVariantMode || apple.dynamicVariantMode || 'shadow',
+    listingUrls: savedSources.listingUrls || apple.listingUrls,
+    manualUrls: savedSources.manualUrls || apple.manualUrls,
   };
 }
 
@@ -152,6 +155,8 @@ function effectiveConfig(repo, config) {
     apple: {
       ...(config.apple || {}),
       listingEnabled: sources.listingEnabled,
+      dynamicVariantsEnabled: sources.dynamicVariantsEnabled,
+      dynamicVariantMode: sources.dynamicVariantMode,
       listingUrls: sources.listingUrls,
       manualUrls: sources.manualUrls,
     },
@@ -306,10 +311,35 @@ function dashboardSummary(repo, config) {
   };
 }
 
-function validateSourceUrls(body) {
+function sourceBoolean(body, fieldName, fallback) {
+  if (body[fieldName] === undefined) {
+    return fallback;
+  }
+  if (typeof body[fieldName] !== 'boolean') {
+    throw httpError(400, `${fieldName} must be boolean`);
+  }
+  return body[fieldName];
+}
+
+function sourceDynamicVariantMode(body, config) {
+  const mode = String(body.dynamicVariantMode || config.apple?.dynamicVariantMode || 'shadow');
+  if (!['shadow', 'alert'].includes(mode)) {
+    throw httpError(400, 'dynamicVariantMode must be shadow or alert');
+  }
+  return mode;
+}
+
+function validateSourceUrls(body, config) {
   const listingUrls = Array.isArray(body.listingUrls) ? body.listingUrls : [];
   const manualUrls = Array.isArray(body.manualUrls) ? body.manualUrls : [];
   const normalized = {
+    listingEnabled: sourceBoolean(body, 'listingEnabled', config.apple?.listingEnabled !== false),
+    dynamicVariantsEnabled: sourceBoolean(
+      body,
+      'dynamicVariantsEnabled',
+      config.apple?.dynamicVariantsEnabled === true,
+    ),
+    dynamicVariantMode: sourceDynamicVariantMode(body, config),
     listingUrls: listingUrls.map((item) => String(item).trim()).filter(Boolean),
     manualUrls: manualUrls.map((item) => String(item).trim()).filter(Boolean),
   };
@@ -452,7 +482,7 @@ function createHttpServer({
 
       if (req.method === 'PUT' && url.pathname === '/api/sources') {
         const body = await readJsonBody(req);
-        const sources = validateSourceUrls(body);
+        const sources = validateSourceUrls(body, config);
         repo.setSetting('scan_sources', sources, nowUtc8Iso());
         sendJson(res, 200, { ok: true, sources: effectiveSources(repo, config) });
         return;

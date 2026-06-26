@@ -124,7 +124,9 @@ function loadConfig(env = process.env, options = {}) {
     },
     observability: {
       scanEvidenceEnabled: parseBool(mergedEnv.SCAN_EVIDENCE_ENABLED, false),
+      scanEvidenceMode: parseChoice(mergedEnv.SCAN_EVIDENCE_MODE, ['minimal', 'all'], 'minimal'),
       scanEvidenceRetentionHours: parseIntWithDefault(mergedEnv.SCAN_EVIDENCE_RETENTION_HOURS, 24),
+      scanRunRetentionHours: parseIntWithDefault(mergedEnv.SCAN_RUN_RETENTION_HOURS, 24),
       healthAlertsEnabled: parseBool(mergedEnv.MONITOR_HEALTH_ALERTS_ENABLED, false),
       healthAlertConsecutiveFailures: parseIntWithDefault(
         mergedEnv.MONITOR_HEALTH_ALERT_CONSECUTIVE_FAILURES,

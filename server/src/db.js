@@ -3,6 +3,8 @@ const path = require('node:path');
 
 const Database = require('better-sqlite3');
 
+const DEFAULT_PRUNE_BATCH_SIZE = 100;
+
 function ensureDirectoryForFile(filePath) {
   const directory = path.dirname(filePath);
   fs.mkdirSync(directory, { recursive: true });
@@ -469,7 +471,25 @@ function createRepository(db) {
   `);
   const pruneScanEvidence = db.prepare(`
     delete from scan_evidence
-      where created_at < @before
+      where id in (
+        select id from scan_evidence
+          where created_at < @before
+          order by created_at asc, id asc
+          limit @limit
+      )
+  `);
+  const pruneScanRuns = db.prepare(`
+    delete from scan_runs
+      where id in (
+        select scan_runs.id from scan_runs
+          where scan_runs.created_at < @before
+            and not exists (
+              select 1 from scan_evidence
+                where scan_evidence.run_id = scan_runs.id
+            )
+          order by scan_runs.created_at asc, scan_runs.id asc
+          limit @limit
+      )
   `);
   const getSetting = db.prepare('select value_json from app_settings where key = ?');
   const setSetting = db.prepare(`
@@ -712,8 +732,12 @@ function createRepository(db) {
       return listScanEvidence.all({ limit }).map(rowToScanEvidence);
     },
 
-    pruneScanEvidence({ before }) {
-      return pruneScanEvidence.run({ before }).changes;
+    pruneScanEvidence({ before, limit = DEFAULT_PRUNE_BATCH_SIZE }) {
+      return pruneScanEvidence.run({ before, limit }).changes;
+    },
+
+    pruneScanRuns({ before, limit = DEFAULT_PRUNE_BATCH_SIZE }) {
+      return pruneScanRuns.run({ before, limit }).changes;
     },
 
     recordSmsEvent(event) {

@@ -50,8 +50,16 @@ PORT=8787
 SMS_DRY_RUN=true
 TG_NOTIFY_ENABLED=true
 APPLE_LISTING_ENABLED=false
+APPLE_DYNAMIC_VARIANTS_ENABLED=false
+APPLE_DYNAMIC_VARIANTS_MODE=shadow
 SCAN_INTERVAL_SECONDS=10
+ALERT_REPEAT_AFTER_SECONDS=120
+SCAN_EVIDENCE_ENABLED=false
+SCAN_EVIDENCE_MODE=minimal
+SCAN_RUN_RETENTION_HOURS=24
 ```
+
+生产监听默认不要保存每次扫描的被动证据。只有排查 Apple 页面解析或漏扫时，才临时设置 `SCAN_EVIDENCE_ENABLED=true` 和 `SCAN_EVIDENCE_MODE=all`。
 
 启动：
 
@@ -141,6 +149,11 @@ SQLite 数据在 `./data/apple-monitor.sqlite`，备份会写入 `./data/backups
 
 - 全局抓取页：`https://www.apple.com.cn/shop/refurbished/mac/mac-studio`
 - 当前默认 `APPLE_LISTING_ENABLED=false`，暂时不抓全局页，只抓独立监控页；需要恢复全局抓取时改为 `true`。
-- 独立监控页：`https://www.apple.com.cn/shop/product/g1cepch/a`
+- 独立监控页：
+  - `https://www.apple.com.cn/shop/product/g1cepch/a`
+  - `https://www.apple.com.cn/shop/product/g1ce8ch/a`
+  - `https://www.apple.com.cn/shop/product/g1cedch/a`
+  - `https://www.apple.com.cn/shop/product/g1ce3ch/a`
+  - `https://www.apple.com.cn/shop/product/g1cejch/a`
 - 默认筛选：`Mac Studio + 512gb`
-- 同一有货窗口不会重复 SMS/TG；售罄后再次有货会重新提醒。
+- 同一有货窗口默认每 60 秒可重复提醒；售罄后再次有货会立即重新提醒。

@@ -112,6 +112,8 @@ function renderRules(rules) {
 }
 
 function renderSources(sources) {
+  $('#listingEnabledInput').checked = sources.listingEnabled !== false;
+  $('#dynamicVariantsEnabledInput').checked = sources.dynamicVariantsEnabled === true;
   $('#listingUrlsInput').value = joinLines(sources.listingUrls);
   $('#manualUrlsInput').value = joinLines(sources.manualUrls);
 }
@@ -328,6 +330,9 @@ async function saveSources(event) {
     const result = await api('/api/sources', {
       method: 'PUT',
       body: JSON.stringify({
+        listingEnabled: $('#listingEnabledInput').checked,
+        dynamicVariantsEnabled: $('#dynamicVariantsEnabledInput').checked,
+        dynamicVariantMode: state.summary?.sources?.dynamicVariantMode || 'shadow',
         listingUrls: lines($('#listingUrlsInput').value),
         manualUrls: lines($('#manualUrlsInput').value),
       }),
