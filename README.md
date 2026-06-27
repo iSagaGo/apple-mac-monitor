@@ -1,8 +1,9 @@
 # Apple Mac refurbished stock monitor
 
-This project has two deployment modes.
+This project has a server monitor and local agents.
 
 - Local Windows monitor: checks Apple China refurbished Mac product pages every 10 seconds. When a product becomes purchasable, it shows a Windows desktop notification, plays a beep, and opens the product page.
+- Local macOS agent: `macos/` consumes server local events, opens the Apple product page, plays a sound, shows a macOS notification, and acknowledges delivery.
 - Server monitor: `server/` runs a Web dashboard, SQLite persistence, deterministic Apple page parsing, dry-run SMS/TG event records, and a 10-second scheduler for Tencent Cloud/OpenCloudOS deployment.
 
 ## Local Windows Quick Start
@@ -39,6 +40,28 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-service.ps1
 ```
 
 The installer tries to create a Windows Scheduled Task named `AppleMacStockMonitor`. If Windows denies that without elevation, it creates a current-user Startup shortcut instead. Either way, it starts the monitor now and starts it again whenever you log in.
+
+## Local macOS Agent
+
+The macOS local agent is intentionally separate from the Windows PowerShell monitor. It does not parse Apple pages itself; it consumes the server's `/api/local/events` queue with `LOCAL_SCRIPT_TOKEN`.
+
+One-shot dry-run:
+
+```bash
+APPLE_MONITOR_SERVER_URL="http://127.0.0.1:8787" \
+LOCAL_SCRIPT_TOKEN="your_local_script_token" \
+node macos/run-mac-monitor.js --once --dry-run
+```
+
+Install as a user LaunchAgent:
+
+```bash
+APPLE_MONITOR_SERVER_URL="http://127.0.0.1:8787" \
+LOCAL_SCRIPT_TOKEN="your_local_script_token" \
+macos/install-launch-agent.sh
+```
+
+See `macos/README.md` for foreground runs, launchd uninstall, logs, and optional settings.
 
 ## Useful commands
 
