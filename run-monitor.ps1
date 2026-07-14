@@ -68,6 +68,46 @@ function Write-AlertState {
     $State | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $StatePath -Encoding UTF8
 }
 
+function Get-AppleCurlArguments {
+    param(
+        [Parameter(Mandatory = $true)] [string] $Url,
+        [Parameter(Mandatory = $true)] [string] $UserAgent,
+        [Parameter(Mandatory = $true)] [int] $TimeoutSeconds,
+        [Parameter(Mandatory = $true)] [string] $OutputPath
+    )
+
+    @(
+        '-L',
+        '-sS',
+        '--compressed',
+        '--max-time', ([string] $TimeoutSeconds),
+        '-A', $UserAgent,
+        '-H', 'Accept: text/html,application/json;q=0.9,*/*;q=0.8',
+        '-H', 'Accept-Language: zh-CN,zh;q=0.9,en;q=0.8',
+        '-H', 'Cache-Control: no-cache',
+        '-H', 'Pragma: no-cache',
+        '-o', $OutputPath,
+        $Url
+    )
+}
+
+function ConvertTo-ProcessArgumentLine {
+    param(
+        [Parameter(Mandatory = $true)] [string[]] $Arguments
+    )
+
+    $escaped = foreach ($argument in $Arguments) {
+        if ($argument -notmatch '[\s"]') {
+            $argument
+        }
+        else {
+            '"' + $argument.Replace('\', '\\').Replace('"', '\"') + '"'
+        }
+    }
+
+    return $escaped -join ' '
+}
+
 function Invoke-ApplePageFetch {
     param(
         [Parameter(Mandatory = $true)] [string] $Url,
@@ -79,7 +119,8 @@ function Invoke-ApplePageFetch {
     $tempPath = [System.IO.Path]::GetTempFileName()
 
     try {
-        $curlOutput = & $curl.Source -L -sS --compressed --max-time $TimeoutSeconds -A $UserAgent -o $tempPath $Url 2>&1
+        $arguments = Get-AppleCurlArguments -Url $Url -UserAgent $UserAgent -TimeoutSeconds $TimeoutSeconds -OutputPath $tempPath
+        $curlOutput = & $curl.Source @arguments 2>&1
 
         if ($LASTEXITCODE -ne 0) {
             throw "curl.exe exited with $LASTEXITCODE. $curlOutput"
@@ -90,6 +131,131 @@ function Invoke-ApplePageFetch {
     finally {
         Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
     }
+}
+
+function Invoke-ApplePageFetchMany {
+    param(
+        [Parameter(Mandatory = $true)] [object[]] $Requests,
+        [Parameter(Mandatory = $true)] [string] $UserAgent,
+        [Parameter(Mandatory = $true)] [int] $TimeoutSeconds
+    )
+
+    if ($Requests.Count -eq 0) {
+        return @()
+    }
+
+    $curl = Get-Command curl.exe -ErrorAction Stop
+    $started = New-Object System.Collections.Generic.List[object]
+    $results = New-Object System.Collections.Generic.List[object]
+
+    foreach ($request in $Requests) {
+        $tempPath = [System.IO.Path]::GetTempFileName()
+        $arguments = Get-AppleCurlArguments `
+            -Url ([string] $request.Url) `
+            -UserAgent $UserAgent `
+            -TimeoutSeconds $TimeoutSeconds `
+            -OutputPath $tempPath
+
+        $process = New-Object System.Diagnostics.Process
+        $process.StartInfo = New-Object System.Diagnostics.ProcessStartInfo
+        $process.StartInfo.FileName = $curl.Source
+        $process.StartInfo.Arguments = ConvertTo-ProcessArgumentLine -Arguments $arguments
+        $process.StartInfo.UseShellExecute = $false
+        $process.StartInfo.CreateNoWindow = $true
+        $process.StartInfo.RedirectStandardOutput = $true
+        $process.StartInfo.RedirectStandardError = $true
+
+        try {
+            [void] $process.Start()
+            $started.Add([pscustomobject]@{
+                    Request   = $request
+                    Process   = $process
+                    TempPath  = $tempPath
+                    StartedAt = Get-Date
+                })
+        }
+        catch {
+            Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
+            $results.Add([pscustomobject]@{
+                    Request   = $request
+                    Url       = [string] $request.Url
+                    Html      = $null
+                    Error     = $_.Exception.Message
+                    ElapsedMs = 0
+                })
+        }
+    }
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds + 2)
+    while ((Get-Date) -lt $deadline) {
+        $runningCount = 0
+        foreach ($entry in $started.ToArray()) {
+            if (-not $entry.Process.HasExited) {
+                $runningCount += 1
+            }
+        }
+
+        if ($runningCount -eq 0) {
+            break
+        }
+
+        Start-Sleep -Milliseconds 50
+    }
+
+    foreach ($entry in $started.ToArray()) {
+        $process = $entry.Process
+        $elapsedMs = [int] ((Get-Date) - $entry.StartedAt).TotalMilliseconds
+
+        if (-not $process.HasExited) {
+            try {
+                $process.Kill()
+            }
+            catch {
+                # Best-effort cleanup only.
+            }
+
+            $results.Add([pscustomobject]@{
+                    Request   = $entry.Request
+                    Url       = [string] $entry.Request.Url
+                    Html      = $null
+                    Error     = "curl.exe timed out after $TimeoutSeconds seconds"
+                    ElapsedMs = $elapsedMs
+                })
+            Remove-Item -LiteralPath $entry.TempPath -Force -ErrorAction SilentlyContinue
+            $process.Dispose()
+            continue
+        }
+
+        $stdout = $process.StandardOutput.ReadToEnd()
+        $stderr = $process.StandardError.ReadToEnd()
+        $exitCode = $process.ExitCode
+
+        if ($exitCode -ne 0) {
+            $message = "curl.exe exited with $exitCode. $stderr $stdout".Trim()
+            $results.Add([pscustomobject]@{
+                    Request   = $entry.Request
+                    Url       = [string] $entry.Request.Url
+                    Html      = $null
+                    Error     = $message
+                    ElapsedMs = $elapsedMs
+                })
+        }
+        else {
+            $html = [System.IO.File]::ReadAllText($entry.TempPath, [System.Text.Encoding]::UTF8)
+            $results.Add([pscustomobject]@{
+                    Request   = $entry.Request
+                    Url       = [string] $entry.Request.Url
+                    Html      = $html
+                    Error     = $null
+                    ElapsedMs = $elapsedMs
+                })
+        }
+
+        Remove-Item -LiteralPath $entry.TempPath -Force -ErrorAction SilentlyContinue
+        $process.Dispose()
+    }
+
+    return $results.ToArray()
 }
 
 function Send-DesktopNotification {
@@ -353,14 +519,106 @@ function Invoke-ServerLocalEvents {
     }
 }
 
+function Get-ListingScanConfig {
+    param(
+        [Parameter(Mandatory = $true)] $Config
+    )
+
+    if (-not $Config.listingScan -or $Config.listingScan.enabled -eq $false) {
+        return $null
+    }
+
+    $url = [string] $Config.listingScan.url
+    if ([string]::IsNullOrWhiteSpace($url)) {
+        $url = 'https://www.apple.com.cn/shop/refurbished/mac/mac-studio'
+    }
+
+    $titleContains = [string] $Config.listingScan.titleContains
+    if ([string]::IsNullOrWhiteSpace($titleContains)) {
+        $titleContains = 'Mac Studio'
+    }
+
+    [pscustomobject]@{
+        Url                  = $url
+        TitleContains        = $titleContains
+        AlertOnListingSignal = [bool] $Config.listingScan.alertOnListingSignal
+    }
+}
+
+function Update-AvailabilityStateAndAlert {
+    param(
+        [Parameter(Mandatory = $true)] $Availability,
+        [Parameter(Mandatory = $true)] [hashtable] $State,
+        [Parameter(Mandatory = $true)] [DateTime] $Now,
+        [Parameter(Mandatory = $true)] [TimeSpan] $RepeatAfter,
+        [Parameter(Mandatory = $true)] $Config,
+        [Parameter(Mandatory = $true)] [hashtable] $AlertedProductIds,
+        [string] $StateUrl = $null
+    )
+
+    $productId = $Availability.ProductId
+    $stateKey = Get-AppleAvailabilityStateKey -Availability $Availability
+    $previous = $State[$stateKey]
+    $decision = Get-AppleAlertDecision `
+        -IsAvailable ([bool] $Availability.IsAvailable) `
+        -PreviousState $previous `
+        -Now $Now `
+        -RepeatAfter $RepeatAfter `
+        -OpenBrowserEnabled ([bool] $Config.notifications.openBrowser) `
+        -NoNotify ([bool] $NoNotify)
+
+    $source = if ($Availability.Source) { [string] $Availability.Source } else { 'product' }
+    $displayUrl = if ($StateUrl) { $StateUrl } else { [string] $Availability.Url }
+    Write-MonitorLog -Message ("Checked {0}: source={1}; available={2}; price={3}; reason={4}" -f $displayUrl, $source, $Availability.IsAvailable, $Availability.Price, $Availability.Reason)
+
+    if ($decision.ShouldAlert) {
+        $excludedUrls = @()
+        if ($Config.alertExclusions -and $Config.alertExclusions.urls) {
+            $excludedUrls = @($Config.alertExclusions.urls)
+        }
+
+        if (Test-AppleAvailabilityAlertExcluded -Availability $Availability -ExcludedUrls $excludedUrls) {
+            Write-MonitorLog -Message ("Alert suppressed by exclusion: {0} | {1}" -f $Availability.ProductId, $Availability.Url)
+        }
+        elseif (-not $AlertedProductIds.ContainsKey($productId)) {
+            Write-MonitorLog -Level 'ALERT' -Message ("Available: {0} | {1} | {2}" -f $Availability.Title, $Availability.Price, $Availability.Url)
+            Send-Alert -Availability $Availability -Config $Config -OpenBrowser ([bool] $decision.ShouldOpenBrowser)
+            $AlertedProductIds[$productId] = $true
+        }
+        else {
+            Write-MonitorLog -Message ("Duplicate alert suppressed in same cycle for productId={0}" -f $productId)
+        }
+    }
+
+    $State[$stateKey] = [ordered]@{
+        url               = $Availability.Url
+        discoveredUrl     = $Availability.DiscoveredUrl
+        productId         = $productId
+        productCode       = $Availability.ProductCode
+        stateKey          = $stateKey
+        source            = $source
+        title             = $Availability.Title
+        price             = $Availability.Price
+        lastAvailable     = $Availability.IsAvailable
+        lastReason        = $Availability.Reason
+        lastCheckedAt     = $Now.ToString('o')
+        lastAlertAt       = if ($decision.LastAlertAt) { $decision.LastAlertAt.ToString('o') } else { $null }
+        lastBrowserOpenAt = if ($decision.LastBrowserOpenAt) { $decision.LastBrowserOpenAt.ToString('o') } else { $null }
+    }
+}
+
 function Invoke-MonitorCycle {
     param(
         [Parameter(Mandatory = $true)] $Config
     )
 
+    $cycleStartedAt = Get-Date
     $state = Read-AlertState
     $now = Get-Date
     $repeatAfter = [TimeSpan]::FromSeconds([int] $Config.repeatAlertAfterSeconds)
+    $alertedProductIds = @{}
+    $requests = New-Object System.Collections.Generic.List[object]
+    $listingConfig = Get-ListingScanConfig -Config $Config
 
     Invoke-ServerLocalEvents -Config $Config
 
@@ -369,46 +627,88 @@ function Invoke-MonitorCycle {
             continue
         }
 
+        $requests.Add([pscustomobject]@{
+                Kind    = 'product'
+                Url     = [string] $product.url
+                Product = $product
+            })
+    }
+
+    if ($listingConfig) {
+        $requests.Add([pscustomobject]@{
+                Kind          = 'listing'
+                Url           = $listingConfig.Url
+                ListingConfig = $listingConfig
+            })
+    }
+
+    $requestArray = $requests.ToArray()
+    $fetchResults = Invoke-ApplePageFetchMany `
+        -Requests $requestArray `
+        -UserAgent $Config.userAgent `
+        -TimeoutSeconds ([int] $Config.requestTimeoutSeconds)
+
+    foreach ($result in @($fetchResults | Where-Object { $_.Request.Kind -eq 'product' })) {
+        if ($result.Error) {
+            Write-MonitorLog -Level 'ERROR' -Message ("Failed to check {0}: {1}" -f $result.Url, $result.Error)
+            continue
+        }
+
         try {
-            $html = Invoke-ApplePageFetch -Url $product.url -UserAgent $Config.userAgent -TimeoutSeconds ([int] $Config.requestTimeoutSeconds)
-            $availability = Get-AppleProductAvailability -Html $html -Url $product.url
-            $productId = $availability.ProductId
-            $stateKey = Get-AppleAvailabilityStateKey -Availability $availability
-            $previous = $state[$stateKey]
-            $decision = Get-AppleAlertDecision `
-                -IsAvailable ([bool] $availability.IsAvailable) `
-                -PreviousState $previous `
+            $availability = Get-AppleProductAvailability -Html $result.Html -Url $result.Url
+            Update-AvailabilityStateAndAlert `
+                -Availability $availability `
+                -State $state `
                 -Now $now `
                 -RepeatAfter $repeatAfter `
-                -OpenBrowserEnabled ([bool] $Config.notifications.openBrowser) `
-                -NoNotify ([bool] $NoNotify)
+                -Config $Config `
+                -AlertedProductIds $alertedProductIds `
+                -StateUrl $result.Url
+        }
+        catch {
+            Write-MonitorLog -Level 'ERROR' -Message ("Failed to parse {0}: {1}" -f $result.Url, $_.Exception.Message)
+        }
+    }
 
-            Write-MonitorLog -Message ("Checked {0}: available={1}; price={2}; reason={3}" -f $product.url, $availability.IsAvailable, $availability.Price, $availability.Reason)
+    foreach ($result in @($fetchResults | Where-Object { $_.Request.Kind -eq 'listing' })) {
+        if ($result.Error) {
+            Write-MonitorLog -Level 'ERROR' -Message ("Failed to check {0}: {1}" -f $result.Url, $result.Error)
+            continue
+        }
 
-            if ($decision.ShouldAlert) {
-                Write-MonitorLog -Level 'ALERT' -Message ("Available: {0} | {1} | {2}" -f $availability.Title, $availability.Price, $availability.Url)
-                Send-Alert -Availability $availability -Config $Config -OpenBrowser ([bool] $decision.ShouldOpenBrowser)
+        try {
+            $listingScan = $result.Request.ListingConfig
+            $listingAvailabilities = @(
+                Get-AppleRefurbListingAvailabilities `
+                    -Html $result.Html `
+                    -Url $result.Url `
+                    -TitleContains $listingScan.TitleContains
+            )
+            Write-MonitorLog -Message ("Listing scan {0}: matched={1}; elapsedMs={2}" -f $result.Url, $listingAvailabilities.Count, $result.ElapsedMs)
+
+            if (-not $listingScan.AlertOnListingSignal) {
+                continue
             }
 
-            $state[$stateKey] = [ordered]@{
-                url               = $product.url
-                productId         = $productId
-                stateKey          = $stateKey
-                title             = $availability.Title
-                price             = $availability.Price
-                lastAvailable     = $availability.IsAvailable
-                lastReason        = $availability.Reason
-                lastCheckedAt     = $now.ToString('o')
-                lastAlertAt       = if ($decision.LastAlertAt) { $decision.LastAlertAt.ToString('o') } else { $null }
-                lastBrowserOpenAt = if ($decision.LastBrowserOpenAt) { $decision.LastBrowserOpenAt.ToString('o') } else { $null }
+            foreach ($availability in $listingAvailabilities) {
+                Update-AvailabilityStateAndAlert `
+                    -Availability $availability `
+                    -State $state `
+                    -Now $now `
+                    -RepeatAfter $repeatAfter `
+                    -Config $Config `
+                    -AlertedProductIds $alertedProductIds `
+                    -StateUrl $result.Url
             }
         }
         catch {
-            Write-MonitorLog -Level 'ERROR' -Message ("Failed to check {0}: {1}" -f $product.url, $_.Exception.Message)
+            Write-MonitorLog -Level 'ERROR' -Message ("Failed to parse listing {0}: {1}" -f $result.Url, $_.Exception.Message)
         }
     }
 
     Write-AlertState -State $state
+    $cycleElapsedMs = [int] ((Get-Date) - $cycleStartedAt).TotalMilliseconds
+    Write-MonitorLog -Message ("Cycle completed: requests={0}; elapsedMs={1}" -f $requestArray.Count, $cycleElapsedMs)
 }
 
 try {

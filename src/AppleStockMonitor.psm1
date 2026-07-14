@@ -78,6 +78,36 @@ function Get-AppleAvailabilityStateKey {
     return ('{0}-{1}' -f $productId, (Get-ShortHash -Value $identity)).Trim('-').ToLowerInvariant()
 }
 
+function Test-AppleAvailabilityAlertExcluded {
+    param(
+        [Parameter(Mandatory = $true)]
+        $Availability,
+
+        [string[]] $ExcludedUrls = @()
+    )
+
+    $productId = [string] $Availability.ProductId
+    if ([string]::IsNullOrWhiteSpace($productId) -and $Availability.Url) {
+        $productId = Get-ProductId -Url ([string] $Availability.Url)
+    }
+
+    if ([string]::IsNullOrWhiteSpace($productId)) {
+        return $false
+    }
+
+    foreach ($url in @($ExcludedUrls)) {
+        if ([string]::IsNullOrWhiteSpace($url)) {
+            continue
+        }
+
+        if ((Get-ProductId -Url $url) -eq $productId) {
+            return $true
+        }
+    }
+
+    return $false
+}
+
 function ConvertTo-PlainText {
     param(
         [Parameter(Mandatory = $true)]
@@ -217,6 +247,247 @@ function Get-JsonAssignmentText {
     }
 
     return $null
+}
+
+function Get-ObjectPropertyValue {
+    param(
+        $Object,
+        [Parameter(Mandatory = $true)]
+        [string[]] $Names
+    )
+
+    if (-not $Object) {
+        return $null
+    }
+
+    foreach ($name in $Names) {
+        $property = $Object.PSObject.Properties[$name]
+        if ($property) {
+            return $property.Value
+        }
+    }
+
+    return $null
+}
+
+function Normalize-AppleText {
+    param(
+        [string] $Value
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        return $null
+    }
+
+    return ([regex]::Replace($Value, '\s+', ' ')).Trim()
+}
+
+function ConvertTo-AppleAbsoluteUrl {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $Url,
+
+        [string] $BaseUrl = 'https://www.apple.com.cn'
+    )
+
+    return ([Uri]::new([Uri] $BaseUrl, $Url)).AbsoluteUri
+}
+
+function Get-AppleProductCodeFromUrl {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $Url
+    )
+
+    try {
+        $uri = [Uri] $Url
+        $segments = $uri.AbsolutePath.Trim('/').Split('/')
+        $productIndex = [Array]::IndexOf($segments, 'product')
+
+        if ($productIndex -ge 0 -and $segments.Length -gt ($productIndex + 1)) {
+            $sku = $segments[$productIndex + 1].ToUpperInvariant()
+            $suffix = 'A'
+
+            if ($segments.Length -gt ($productIndex + 2) -and $segments[$productIndex + 2]) {
+                $suffix = $segments[$productIndex + 2].ToUpperInvariant()
+            }
+
+            return ('{0}/{1}' -f $sku, $suffix)
+        }
+    }
+    catch {
+        return $null
+    }
+
+    return $null
+}
+
+function Get-AppleCanonicalProductUrl {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $ProductCode
+    )
+
+    $sku = ([string] $ProductCode).Split('/')[0].Trim().ToLowerInvariant()
+    return "https://www.apple.com.cn/shop/product/$sku/a"
+}
+
+function Get-AppleDimensionText {
+    param(
+        $Dictionaries,
+        [Parameter(Mandatory = $true)] [string] $DimensionName,
+        [string] $Value
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        return $null
+    }
+
+    $dimensions = Get-ObjectPropertyValue -Object $Dictionaries -Names @('dimensions')
+    $dimension = Get-ObjectPropertyValue -Object $dimensions -Names @($DimensionName)
+    $entry = Get-ObjectPropertyValue -Object $dimension -Names @($Value)
+    $text = Get-ObjectPropertyValue -Object $entry -Names @('text')
+
+    if ($text) {
+        return [string] $text
+    }
+
+    return ([string] $Value).Replace('point', '.').Replace('_', '.').ToUpperInvariant()
+}
+
+function Get-AppleTileProductCode {
+    param(
+        [Parameter(Mandatory = $true)]
+        $Tile,
+
+        [string] $DiscoveredUrl = $null
+    )
+
+    $productCode = Get-ObjectPropertyValue -Object $Tile -Names @('partNumber')
+    if (-not $productCode) {
+        $price = Get-ObjectPropertyValue -Object $Tile -Names @('price')
+        $productCode = Get-ObjectPropertyValue -Object $price -Names @('partNumber')
+    }
+
+    if (-not $productCode) {
+        $omniture = Get-ObjectPropertyValue -Object $Tile -Names @('omnitureModel')
+        $productCode = Get-ObjectPropertyValue -Object $omniture -Names @('partNumber')
+    }
+
+    if (-not $productCode -and $DiscoveredUrl) {
+        $productCode = Get-AppleProductCodeFromUrl -Url $DiscoveredUrl
+    }
+
+    if (-not $productCode) {
+        return $null
+    }
+
+    $text = ([string] $productCode).Trim().ToUpperInvariant()
+    if ($text -notmatch '/') {
+        $text = "$text/A"
+    }
+
+    return $text
+}
+
+function Get-AppleRefurbListingAvailabilities {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $Html,
+
+        [Parameter(Mandatory = $true)]
+        [string] $Url,
+
+        [string] $TitleContains = 'Mac Studio'
+    )
+
+    $jsonText = Get-JsonAssignmentText -Text $Html -AssignmentName 'window.REFURB_GRID_BOOTSTRAP'
+    if (-not $jsonText) {
+        return @()
+    }
+
+    try {
+        $bootstrap = $jsonText | ConvertFrom-Json
+    }
+    catch {
+        return @()
+    }
+
+    $tiles = @($bootstrap.tiles)
+    if ($tiles.Count -eq 0) {
+        return @()
+    }
+
+    $seen = @{}
+    $items = New-Object System.Collections.Generic.List[object]
+
+    foreach ($tile in $tiles) {
+        $title = Normalize-AppleText -Value ([string] (Get-ObjectPropertyValue -Object $tile -Names @('title')))
+        if (-not $title) {
+            continue
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($TitleContains) -and $title.IndexOf($TitleContains, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+            continue
+        }
+
+        $productDetailsUrl = Get-ObjectPropertyValue -Object $tile -Names @('productDetailsUrl')
+        if (-not $productDetailsUrl) {
+            continue
+        }
+
+        $discoveredUrl = ConvertTo-AppleAbsoluteUrl -Url ([string] $productDetailsUrl)
+        $productCode = Get-AppleTileProductCode -Tile $tile -DiscoveredUrl $discoveredUrl
+        if (-not $productCode) {
+            continue
+        }
+
+        if ($seen.ContainsKey($productCode)) {
+            continue
+        }
+        $seen[$productCode] = $true
+
+        $canonicalUrl = Get-AppleCanonicalProductUrl -ProductCode $productCode
+        $filters = Get-ObjectPropertyValue -Object $tile -Names @('filters')
+        $dimensions = Get-ObjectPropertyValue -Object $filters -Names @('dimensions')
+        $memoryValue = Get-ObjectPropertyValue -Object $dimensions -Names @('tsMemorySize', 'dimensionMemory')
+        $storageValue = Get-ObjectPropertyValue -Object $dimensions -Names @('dimensionCapacity')
+        $memoryText = Get-AppleDimensionText -Dictionaries $bootstrap.dictionaries -DimensionName 'tsMemorySize' -Value $memoryValue
+        $storageText = Get-AppleDimensionText -Dictionaries $bootstrap.dictionaries -DimensionName 'dimensionCapacity' -Value $storageValue
+
+        $titleParts = @($title)
+        if ($memoryText) {
+            $titleParts += $memoryText
+        }
+        if ($storageText) {
+            $titleParts += $storageText
+        }
+
+        $price = $null
+        $priceObject = Get-ObjectPropertyValue -Object $tile -Names @('price')
+        $currentPrice = Get-ObjectPropertyValue -Object $priceObject -Names @('currentPrice')
+        $priceAmount = Get-ObjectPropertyValue -Object $currentPrice -Names @('amount')
+        if ($priceAmount) {
+            $price = [string] $priceAmount
+        }
+
+        $items.Add([pscustomobject]@{
+                Url                = $canonicalUrl
+                DiscoveredUrl      = $discoveredUrl
+                ProductCode        = $productCode
+                ProductId          = Get-ProductId -Url $canonicalUrl
+                Title              = $titleParts -join ' / '
+                Price              = $price
+                IsAvailable        = $true
+                Reason             = 'REFURB_GRID_BOOTSTRAP listing tile present'
+                AvailableSignals   = @('REFURB_GRID_BOOTSTRAP')
+                UnavailableSignals = @()
+                CheckedAt          = (Get-Date).ToString('o')
+                Source             = 'listing'
+            })
+    }
+
+    return $items.ToArray()
 }
 
 function Get-PurchaseInfoAvailabilityStatus {
@@ -471,4 +742,4 @@ function Get-AppleProductAvailability {
     }
 }
 
-Export-ModuleMember -Function Get-AppleProductAvailability, Get-ProductId, Get-AppleAlertDecision, Get-AppleAvailabilityStateKey
+Export-ModuleMember -Function Get-AppleProductAvailability, Get-AppleRefurbListingAvailabilities, Get-ProductId, Get-AppleAlertDecision, Get-AppleAvailabilityStateKey, Test-AppleAvailabilityAlertExcluded

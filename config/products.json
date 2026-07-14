@@ -1,7 +1,7 @@
 {
-  "intervalSeconds": 10,
+  "intervalSeconds": 5,
   "repeatAlertAfterSeconds": 120,
-  "requestTimeoutSeconds": 20,
+  "requestTimeoutSeconds": 8,
   "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleStockMonitor/1.0",
   "notifications": {
     "desktop": true,
@@ -13,6 +13,17 @@
     "baseUrl": "http://127.0.0.1:8788",
     "localScriptToken": "",
     "timeoutSeconds": 5
+  },
+  "listingScan": {
+    "enabled": true,
+    "url": "https://www.apple.com.cn/shop/refurbished/mac/mac-studio",
+    "titleContains": "Mac Studio",
+    "alertOnListingSignal": true
+  },
+  "alertExclusions": {
+    "urls": [
+      "https://www.apple.com.cn/shop/product/g1cench/a"
+    ]
   },
   "products": [
     {

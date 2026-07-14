@@ -105,6 +105,58 @@ $structuredUnavailable = Get-AppleProductAvailability -Html $structuredUnavailab
 Assert-Equal $structuredUnavailable.IsAvailable $false 'uses purchaseInfo buyable false before add-to-bag text'
 Assert-Match $structuredUnavailable.Reason 'purchaseInfo' 'records structured purchaseInfo reason'
 
+$listingBootstrap = @{
+    dictionaries = @{
+        dimensions = @{
+            dimensionCapacity = @{
+                '4tb' = @{ text = '4TB' }
+            }
+            refurbClearModel = @{
+                macstudio = @{ text = 'Mac Studio' }
+                macmini   = @{ text = 'Mac mini' }
+            }
+            tsMemorySize = @{
+                '512gb' = @{ text = '512GB' }
+            }
+        }
+    }
+    tiles = @(
+        @{
+            productDetailsUrl = '/shop/product/g1cedch/a?fnode=session-data'
+            partNumber        = 'G1CEDCH/A'
+            title             = '翻新 Mac Studio Apple M3 Ultra 芯片 (配备 32 核中央处理器和 80 核图形处理器)'
+            price             = @{
+                basePartNumber = 'G1CED'
+                currentPrice   = @{ amount = 'RMB 69,399'; raw_amount = '69399.00' }
+            }
+            filters           = @{
+                dimensions = @{
+                    dimensionCapacity = '4tb'
+                    refurbClearModel  = 'macstudio'
+                    tsMemorySize      = '512gb'
+                }
+            }
+        },
+        @{
+            productDetailsUrl = '/shop/product/fu9d3ch/a'
+            partNumber        = 'FU9D3CH/A'
+            title             = '翻新 Mac mini Apple M4 芯片'
+            filters           = @{ dimensions = @{ refurbClearModel = 'macmini' } }
+        }
+    )
+}
+$listingHtml = '<script>window.REFURB_GRID_BOOTSTRAP = ' + ($listingBootstrap | ConvertTo-Json -Depth 12 -Compress) + ';</script>'
+$listingAvailabilities = Get-AppleRefurbListingAvailabilities -Html $listingHtml -Url 'https://www.apple.com.cn/shop/refurbished/mac/mac-studio' -TitleContains 'Mac Studio'
+Assert-Equal @($listingAvailabilities).Count 1 'extracts only Mac Studio offers from refurb listing bootstrap'
+Assert-Equal $listingAvailabilities[0].ProductCode 'G1CEDCH/A' 'records Apple product code from listing tile'
+Assert-Equal $listingAvailabilities[0].ProductId 'g1cedch-a' 'creates stable product id for listing tile'
+Assert-Equal $listingAvailabilities[0].Url 'https://www.apple.com.cn/shop/product/g1cedch/a' 'uses Apple China canonical product URL for listing tile identity'
+Assert-Equal $listingAvailabilities[0].DiscoveredUrl 'https://www.apple.com.cn/shop/product/g1cedch/a?fnode=session-data' 'preserves discovered listing URL for access/debugging'
+Assert-Equal $listingAvailabilities[0].Title '翻新 Mac Studio Apple M3 Ultra 芯片 (配备 32 核中央处理器和 80 核图形处理器) / 512GB / 4TB' 'adds memory and storage to listing title'
+Assert-Equal $listingAvailabilities[0].Price 'RMB 69,399' 'extracts listing price from currentPrice.amount'
+Assert-Equal $listingAvailabilities[0].IsAvailable $true 'treats listing tile presence as an available signal'
+Assert-Match $listingAvailabilities[0].Reason 'REFURB_GRID_BOOTSTRAP' 'records listing bootstrap as the availability reason'
+
 $id = Get-ProductId -Url 'https://www.apple.com.cn/shop/product/g1cepch/a'
 Assert-Equal $id 'g1cepch-a' 'creates stable product id from Apple product URL'
 
@@ -120,6 +172,18 @@ $sameUrlSecondKey = Get-AppleAvailabilityStateKey -Availability ([pscustomobject
     })
 Assert-Equal ($sameUrlFirstKey -ne $sameUrlSecondKey) $true 'distinguishes different products behind the same Apple URL'
 
+$excludedAvailability = [pscustomobject]@{
+    ProductId = 'g1cench-a'
+    Url       = 'https://www.apple.com.cn/shop/product/g1cench/a'
+}
+$notExcludedAvailability = [pscustomobject]@{
+    ProductId = 'g1cedch-a'
+    Url       = 'https://www.apple.com.cn/shop/product/g1cedch/a'
+}
+$excludedUrls = @('https://www.apple.com.cn/shop/product/g1cench/a')
+Assert-Equal (Test-AppleAvailabilityAlertExcluded -Availability $excludedAvailability -ExcludedUrls $excludedUrls) $true 'suppresses alerts for product URLs in the exclusion list'
+Assert-Equal (Test-AppleAvailabilityAlertExcluded -Availability $notExcludedAvailability -ExcludedUrls $excludedUrls) $false 'does not suppress alerts for products outside the exclusion list'
+
 $runMonitorSource = Get-Content -LiteralPath (Join-Path $repoRoot 'run-monitor.ps1') -Raw -Encoding UTF8
 Assert-Match $runMonitorSource 'ShowDialog\(' 'uses a manual-close desktop alert dialog'
 Assert-Match $runMonitorSource 'url\s*=\s*\$Url' 'passes the product URL into the desktop alert payload'
@@ -132,6 +196,20 @@ Assert-Match $runMonitorSource "Desktop notification closed" 'logs when the manu
 Assert-Match $runMonitorSource '/api/local/events' 'polls server local events for strong local alerts'
 Assert-Match $runMonitorSource '/ack' 'acknowledges server local events after delivery'
 Assert-Match $runMonitorSource 'LOCAL_SCRIPT_TOKEN' 'supports local script token for server event polling'
+Assert-Match $runMonitorSource 'Invoke-ApplePageFetchMany' 'fetches manual product pages and listing pages in the same monitor round'
+Assert-Match $runMonitorSource 'Accept-Language: zh-CN' 'requests Apple pages with a Mainland China language preference'
+Assert-Match $runMonitorSource 'listingScan' 'supports configurable Apple refurb listing scans'
+Assert-Match $runMonitorSource 'Get-AppleRefurbListingAvailabilities' 'parses listing bootstrap data during each monitor cycle'
+Assert-Match $runMonitorSource 'alertOnListingSignal' 'can alert directly from listing-page availability signals'
+Assert-Match $runMonitorSource 'Test-AppleAvailabilityAlertExcluded' 'checks alert exclusions before sending alerts'
+Assert-Match $runMonitorSource 'Alert suppressed by exclusion' 'logs when an available product is suppressed by the exclusion list'
+
+$productsConfig = Get-Content -LiteralPath (Join-Path $repoRoot 'config\products.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+Assert-Equal $productsConfig.listingScan.enabled $true 'enables Mac Studio listing scan by default'
+Assert-Equal $productsConfig.listingScan.alertOnListingSignal $true 'alerts from listing signal by default for short stock windows'
+Assert-Equal $productsConfig.listingScan.url 'https://www.apple.com.cn/shop/refurbished/mac/mac-studio' 'uses Apple China Mac Studio listing URL'
+Assert-Equal $productsConfig.listingScan.titleContains 'Mac Studio' 'filters listing items by visible Mac Studio title'
+Assert-Equal $productsConfig.alertExclusions.urls[0] 'https://www.apple.com.cn/shop/product/g1cench/a' 'configures G1CENCH/A as a no-alert exception'
 
 $startMonitorSource = Get-Content -LiteralPath (Join-Path $repoRoot 'start-monitor.ps1') -Raw -Encoding UTF8
 $stopMonitorSource = Get-Content -LiteralPath (Join-Path $repoRoot 'stop-monitor.ps1') -Raw -Encoding UTF8
